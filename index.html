@@ -568,7 +568,7 @@ body:not(.workout-focus):has(.restbar.on) .app{padding-bottom:calc(170px + env(s
 </div></div>
 <script>
 "use strict";
-const APP_VERSION='5.0.1';
+const APP_VERSION='5.0.2';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 /* Kurze Vibration als Bestätigung (Android; anderswo stiller No-Op). */
 function buzz(p='tap'){if(state.settings.haptics===false)return;const patterns={tap:7,select:10,complete:[12,35,18],delete:14,undo:[7,25,7],success:[15,45,25],ready:6};try{if(navigator.vibrate)navigator.vibrate(typeof p==='string'?(patterns[p]||7):p);}catch(e){}}
@@ -987,13 +987,29 @@ if(!state.plan.find(d=>d.id===state.nextDayId))state.nextDayId=state.plan[0].id;
 state.trainDayId=state.nextDayId;
 function dayById(id){return state.plan.find(d=>d.id===id)||state.plan[0];}
 function lastExerciseNote(name){for(let i=state.history.length-1;i>=0;i--){const ex=state.history[i].exercises?.find(e=>e.name===name);if(ex)return typeof ex.note==='string'?ex.note:'';}return '';}
-function blankTrainingSet(exercise,index,previous=previousExercise(exercise.name,exercise.unit)){
+function validSetType(type){return SET_TYPES.some(([key])=>key===type)?type:'normal';}
+function typeLabel(type){return SET_TYPES.find(([key])=>key===type)?.[1]||'N';}
+// Older templates inherited types from history. Keep that baseline until the user
+// saves explicit defaults. New one-off workouts must never change this fallback.
+function inheritedExercise(exercise){
+ return Array.isArray(exercise.setTypes)?null:previousExercise(exercise.name,exercise.unit,true);
+}
+function templateTypes(exercise){
+ if(Array.isArray(exercise.sets))return exercise.sets.map(s=>validSetType(s.type));
+ const previous=inheritedExercise(exercise);
+ return Array.from({length:exercise.sets},(_,i)=>blankTrainingSet(exercise,i,previous).type);
+}
+function typeSummary(exercise){
+ const types=templateTypes(exercise);
+ return types.some(t=>t!=='normal')?' · '+types.map(typeLabel).join(' / '):'';
+}
+function blankTrainingSet(exercise,index,previous=inheritedExercise(exercise)){
  const set=previous?.sets?.[index];
- const type=set?.done&&SET_TYPES.some(([key])=>key===set.type)?set.type:'normal';
+ const type=Array.isArray(exercise.setTypes)?validSetType(exercise.setTypes[index]):validSetType(set?.done?set.type:null);
  return {weight:'',reps:'',done:false,type};
 }
 function buildLogExercise(exercise,setCount=Math.max(1,exercise.sets|0)){
- const previous=previousExercise(exercise.name,exercise.unit);
+ const previous=inheritedExercise(exercise);
  return {...exercise,steps:exercise.steps||[],note:lastExerciseNote(exercise.name),sets:Array.from({length:setCount},(_,index)=>blankTrainingSet(exercise,index,previous))};
 }
 function buildLog(id){return dayById(id).exercises.map(exercise=>buildLogExercise(exercise));}
@@ -1331,7 +1347,7 @@ function workoutHasChanges(){
   const original=planned.exercises[i];
   if(exercise.name!==original?.name||exercise.unit!==original?.unit||exercise.sets.length!==Math.max(1,original.sets|0))return true;
   if((exercise.note||'')!==lastExerciseNote(exercise.name))return true;
-  const previous=previousExercise(exercise.name,exercise.unit);
+  const previous=inheritedExercise(exercise);
   return exercise.sets.some((set,index)=>set.done||set.weight||set.reps||(set.type||'normal')!==blankTrainingSet(exercise,index,previous).type);
  }));
 }
@@ -1348,7 +1364,7 @@ function restoreWorkout(){
 }
 function fmtElapsed(seconds){const h=Math.floor(seconds/3600),m=Math.floor(seconds%3600/60),s=seconds%60;return h?`${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`:`${m}:${String(s).padStart(2,'0')}`;}
 function ensureWorkoutStarted(){if(state.saved||state.startedAt)return;state.startedAt=Date.now();persistWorkout();const timer=document.getElementById('workoutElapsed');if(timer)timer.textContent='0:00';const start=main.querySelector('[data-startworkout]');if(start){start.removeAttribute('data-startworkout');start.dataset.endsession='1';start.textContent='Beenden';start.disabled=counts().done===0;start.onclick=finish;}}
-function previousExercise(name,unit){for(let i=state.history.length-1;i>=0;i--){const ex=state.history[i].exercises?.find(e=>e.name===name&&(!unit||e.unit===unit)&&e.sets?.some(s=>s.done));if(ex)return ex;}return null;}
+function previousExercise(name,unit,legacyOnly=false){for(let i=state.history.length-1;i>=0;i--){if(legacyOnly&&state.history[i].templateTypesManaged)continue;const ex=state.history[i].exercises?.find(e=>e.name===name&&(!unit||e.unit===unit)&&e.sets?.some(s=>s.done));if(ex)return ex;}return null;}
 function previousSet(name,index,unit){const set=previousExercise(name,unit)?.sets?.[index];return set?.done?set:null;}
 function previousSetText(set,unit){if(!set)return '—';const value=unit==='kg'&&set.weight?`${set.weight} kg × ${set.reps||'—'}`:`${set.reps||'—'} ${UNITS[unit]?.r||''}`;return value+(set.type==='failure'?' (F)':set.type==='warmup'?' (W)':set.type==='drop'?' (D)':'');}
 function waterCard(tg,con){const goal=tg?.water||0,pct=goal?Math.max(0,Math.min(100,con.water/goal*100)):0;return `<section class="card water-card dashboard-water"><div class="water-glass" role="img" aria-label="${con.water} ml getrunken${goal?' von '+goal+' ml Tagesziel':', noch kein Tagesziel'}"><div class="water-glass-inner"><div class="water-glass-fill" style="height:${pct}%"></div></div></div><div><div class="eyebrow">Wasser heute</div><strong>${(con.water/1000).toLocaleString('de-DE',{maximumFractionDigits:2})} <small>/ ${goal?(goal/1000).toLocaleString('de-DE',{maximumFractionDigits:1})+' l':'— l'}</small></strong></div><button class="btn btn-ghost btn-sm" style="width:auto" data-water="250">+ 250 ml</button></section>`;}
@@ -1435,7 +1451,7 @@ function showWorkoutPreview(id){
  const count=exercise=>Array.isArray(exercise.sets)?exercise.sets.length:exercise.sets;
  const total=exercises.reduce((sum,exercise)=>sum+count(exercise),0);
  trainingSheet(day.label,`<p class="setting-help">${exercises.length} Übungen · ${total} Sätze</p>
-  <ol class="workout-preview-list">${exercises.map(exercise=>`<li><strong>${esc(exercise.name)}</strong><small>${count(exercise)} Sätze · ${esc(exercise.reps)} ${esc((UNITS[exercise.unit]||UNITS.kg).r)}</small></li>`).join('')}</ol>
+  <ol class="workout-preview-list">${exercises.map(exercise=>`<li><strong>${esc(exercise.name)}</strong><small>${count(exercise)} Sätze · ${esc(exercise.reps)} ${esc((UNITS[exercise.unit]||UNITS.kg).r)}${typeSummary(exercise)}</small></li>`).join('')}</ol>
   <button class="btn" type="button" data-preview-start>${ongoing?'Training fortsetzen':'Training starten'}</button>`,dialog=>{
   dialog.querySelector('[data-preview-start]').onclick=()=>{if(startWorkout(id))dialog.close();};
  });
@@ -1666,14 +1682,14 @@ function confirmCancelWorkout(){
  });
 }
 function templateShape(exercises){
- return JSON.stringify(exercises.map(e=>[e.name,e.unit,e.sets]));
+ return JSON.stringify(exercises.map(e=>[e.name,e.unit,e.sets,templateTypes(e)]));
 }
 function offerTemplateUpdate(day,log){
- const exercises=log.map(({id,name,unit,reps,steps,sets})=>({id:id||uid(),name,unit,reps,steps:steps||[],sets:sets.length}));
+ const exercises=log.map(({id,name,unit,reps,steps,sets})=>({id:id||uid(),name,unit,reps,steps:steps||[],sets:sets.length,setTypes:sets.map(s=>validSetType(s.type))}));
  const shape=templateShape(exercises),current=templateShape(day.exercises);
  if(!exercises.length||shape===current||shape===state.templateStart)return;
  const changes=[];
- const describe=e=>e.name+' · '+e.sets+(e.sets===1?' Satz':' Sätze');
+ const describe=e=>e.name+' · '+e.sets+(e.sets===1?' Satz':' Sätze')+typeSummary(e);
  for(let i=0;i<Math.max(day.exercises.length,exercises.length);i++){
   const old=day.exercises[i],next=exercises[i];
   if(!old)changes.push('+ '+describe(next));
@@ -1681,7 +1697,14 @@ function offerTemplateUpdate(day,log){
   else if(old.name!==next.name||old.unit!==next.unit)changes.push(describe(old)+' → '+describe(next));
   else{
    // Keep the template's rep targets and instructions when only the count changed.
-   exercises[i]={...old,sets:next.sets};
+   exercises[i]={...old,sets:next.sets,setTypes:next.setTypes};
+   const before=templateTypes(old);
+   next.setTypes.forEach((type,index)=>{
+    const prior=before[index];
+    if(type===prior||(!prior&&type==='normal'))return;
+    const label=SET_TYPES.find(([key])=>key===type)[2];
+    changes.push(old.name+' · Satz '+(index+1)+' · '+(prior?typeLabel(prior)+' → ':'')+typeLabel(type)+' ('+label+')');
+   });
    if(old.sets!==next.sets)changes.push(old.name+' · '+old.sets+' → '+next.sets+(next.sets===1?' Satz':' Sätze'));
   }
  }
@@ -1709,7 +1732,7 @@ function finish(){
  if(state.saved||counts().done===0)return;
  const date=new Date().toISOString(),d=dayById(state.trainDayId);
  const startedAt=state.startedAt||Date.now();
- const history=[...state.history,{date,startedAt:new Date(startedAt).toISOString(),durationSec:Math.max(0,Math.floor((Date.now()-startedAt)/1000)),dayLabel:d.label,note:state.note,exercises:state.log}];
+ const history=[...state.history,{date,templateTypesManaged:true,startedAt:new Date(startedAt).toISOString(),durationSec:Math.max(0,Math.floor((Date.now()-startedAt)/1000)),dayLabel:d.label,note:state.note,exercises:state.log}];
  if(!save(K.history,history))return;
  state.history=history;
  const nb={...state.lastBest};
@@ -9633,7 +9656,7 @@ function profileEditor(){
 }
 function planEditor(){
  const draft=state.templateDraft;
- if(draft)return `<div class="template-toolbar"><button class="textbtn" data-templateback>← Vorlagen</button><button class="btn btn-sm" data-templatesave ${!draft.label.trim()||!draft.exercises.length?'disabled':''}>Speichern</button></div><section><label class="eyebrow" for="templateName">Name deiner Vorlage</label><input class="template-name" id="templateName" maxlength="80" value="${esc(draft.label)}" placeholder="Zum Beispiel: Rücken & Bizeps"><p class="training-caption">${draft.exercises.length} Übungen · ${draft.exercises.reduce((n,e)=>n+e.sets,0)} Sätze</p></section><div class="template-list">${draft.exercises.map((e,i)=>`<button class="template-ex" data-templateex="${i}"><span class="num">${String(i+1).padStart(2,'0')}</span><span class="copy"><b>${esc(e.name)}</b><small>${e.sets} Sätze · ${esc(e.reps)} ${UNITS[e.unit]?.r||'Wdh.'}</small></span><span aria-hidden="true">···</span></button>`).join('')||`<div class="template-empty"><span class="routine-icon" style="margin:auto">${NAVICONS.training}</span><h3>Dein Workout beginnt hier</h3><p>Wähle deine Übungen aus und stelle deine eigene Vorlage zusammen.</p></div>`}</div><button class="btn btn-ghost" data-templateadd>+ Übungen hinzufügen</button><p class="template-context">Tippe auf eine Übung, um sie zu ersetzen, Sätze anzupassen oder die Reihenfolge zu ändern. Änderungen werden mit „Speichern“ übernommen.</p>`;
+ if(draft)return `<div class="template-toolbar"><button class="textbtn" data-templateback>← Vorlagen</button><button class="btn btn-sm" data-templatesave ${!draft.label.trim()||!draft.exercises.length?'disabled':''}>Speichern</button></div><section><label class="eyebrow" for="templateName">Name deiner Vorlage</label><input class="template-name" id="templateName" maxlength="80" value="${esc(draft.label)}" placeholder="Zum Beispiel: Rücken & Bizeps"><p class="training-caption">${draft.exercises.length} Übungen · ${draft.exercises.reduce((n,e)=>n+e.sets,0)} Sätze</p></section><div class="template-list">${draft.exercises.map((e,i)=>`<button class="template-ex" data-templateex="${i}"><span class="num">${String(i+1).padStart(2,'0')}</span><span class="copy"><b>${esc(e.name)}</b><small>${e.sets} Sätze · ${esc(e.reps)} ${UNITS[e.unit]?.r||'Wdh.'}${typeSummary(e)}</small></span><span aria-hidden="true">···</span></button>`).join('')||`<div class="template-empty"><span class="routine-icon" style="margin:auto">${NAVICONS.training}</span><h3>Dein Workout beginnt hier</h3><p>Wähle deine Übungen aus und stelle deine eigene Vorlage zusammen.</p></div>`}</div><button class="btn btn-ghost" data-templateadd>+ Übungen hinzufügen</button><p class="template-context">Tippe auf eine Übung, um sie zu ersetzen, Sätze anzupassen oder die Reihenfolge zu ändern. Änderungen werden mit „Speichern“ übernommen.</p>`;
  return `<div class="template-toolbar"><div><h2 class="training-section-title">Deine Vorlagen</h2><p class="training-caption">Deine Workouts, so wie du sie brauchst.</p></div><button class="btn btn-sm" data-templatenew>+ Vorlage</button></div><div class="routine-grid">${state.plan.map(d=>`<div class="template-tile"><button class="routine-card" data-templateopen="${d.id}" aria-label="Vorlage ${esc(d.label)} bearbeiten"><span class="routine-icon" aria-hidden="true">${NAVICONS.training}</span><b>${esc(d.label)}</b><p>${d.exercises.map(e=>esc(e.name)).join(' · ')||'Noch keine Übungen'}</p><small>${d.exercises.length} Übungen · ${d.exercises.reduce((n,e)=>n+e.sets,0)} Sätze</small></button><button class="quiet-icon template-more" data-templatemenu="${d.id}" aria-label="Optionen für Vorlage ${esc(d.label)}">···</button></div>`).join('')}</div><details class="disclosure" data-disclosure="wizard"><summary>Plan automatisch zusammenstellen</summary><div class="disclosure-content">${wizEditor()}</div></details>`;
 }
 function openTemplate(id){const original=state.plan.find(d=>d.id===id);state.templateDraft=original?JSON.parse(JSON.stringify(original)):{id:uid(),label:'',exercises:[]};state.templateOriginal=JSON.stringify(state.templateDraft);render();}
@@ -9646,8 +9669,15 @@ function showTemplateMenu(id){const day=state.plan.find(d=>d.id===id);if(!day)re
  dialog.querySelector('[data-tdelete]').onclick=()=>{if(!confirm(`Vorlage „${day.label}“ löschen?`))return;dialog.close();state.plan=state.plan.filter(d=>d.id!==id);if(state.nextDayId===id){state.nextDayId=state.plan[0].id;save(K.nextDay,state.nextDayId);}sP();if(state.trainDayId===id)syncSession();render();notifyUser('Vorlage entfernt.');};
  });}
 function showTemplateExercise(index){const draft=state.templateDraft,ex=draft?.exercises[index];if(!ex)return;
- trainingSheet(ex.name,`<button class="sheet-action" data-replaceexercise><span>Übung ersetzen<small>Eine andere Übung aus der Bibliothek wählen</small></span>↔</button><form class="sheet-form" id="templateExForm"><div class="form-pair"><label>Sätze<input class="inp" id="templateSets" type="number" inputmode="numeric" min="1" max="30" step="1" required value="${ex.sets}"></label><label>Wiederholungen / Dauer<input class="inp" id="templateReps" maxlength="30" required value="${esc(ex.reps)}" placeholder="8–12"></label></div><label>Erfassung<select class="sel" id="templateUnit">${Object.entries(UNITS).map(([key,u])=>`<option value="${key}" ${ex.unit===key?'selected':''}>${u.lbl}</option>`).join('')}</select></label><button class="btn" type="submit">Übernehmen</button></form><div class="template-actions"><button class="btn btn-ghost btn-sm" data-tup ${index===0?'disabled':''}>↑ Nach oben</button><button class="btn btn-ghost btn-sm" data-tdown ${index===draft.exercises.length-1?'disabled':''}>↓ Nach unten</button></div><button class="sheet-action" data-tremove><span>Aus Vorlage entfernen</span>−</button>`,dialog=>{
- dialog.querySelector('#templateExForm').onsubmit=e=>{e.preventDefault();const reps=dialog.querySelector('#templateReps').value.trim();if(!reps)return;ex.sets=+dialog.querySelector('#templateSets').value;ex.reps=reps;ex.unit=dialog.querySelector('#templateUnit').value;dialog.close();render();};
+ trainingSheet(ex.name,`<button class="sheet-action" data-replaceexercise><span>Übung ersetzen<small>Eine andere Übung aus der Bibliothek wählen</small></span>↔</button><form class="sheet-form" id="templateExForm"><div class="form-pair"><label>Sätze<input class="inp" id="templateSets" type="number" inputmode="numeric" min="1" max="30" step="1" required value="${ex.sets}"></label><label>Wiederholungen / Dauer<input class="inp" id="templateReps" maxlength="30" required value="${esc(ex.reps)}" placeholder="8–12"></label></div><label>Erfassung<select class="sel" id="templateUnit">${Object.entries(UNITS).map(([key,u])=>`<option value="${key}" ${ex.unit===key?'selected':''}>${u.lbl}</option>`).join('')}</select></label><details class="disclosure"><summary>Satztypen</summary><div id="templateTypes" class="stack"></div></details><button class="btn" type="submit">Übernehmen</button></form><div class="template-actions"><button class="btn btn-ghost btn-sm" data-tup ${index===0?'disabled':''}>↑ Nach oben</button><button class="btn btn-ghost btn-sm" data-tdown ${index===draft.exercises.length-1?'disabled':''}>↓ Nach unten</button></div><button class="sheet-action" data-tremove><span>Aus Vorlage entfernen</span>−</button>`,dialog=>{
+ const types=templateTypes(ex),count=dialog.querySelector('#templateSets'),list=dialog.querySelector('#templateTypes');
+ const drawTypes=()=>{
+  const length=Math.min(30,Math.max(0,Math.floor(+count.value)));
+  list.innerHTML=Array.from({length},(_,i)=>`<label>Satz ${i+1}<select class="sel" data-template-type="${i}">${SET_TYPES.map(([key,short,name])=>`<option value="${key}" ${key===types[i]?'selected':''}>${short} · ${name}</option>`).join('')}</select></label>`).join('');
+ };
+ count.oninput=drawTypes;drawTypes();
+ list.onchange=e=>{types[+e.target.dataset.templateType]=e.target.value;};
+ dialog.querySelector('#templateExForm').onsubmit=e=>{e.preventDefault();const reps=dialog.querySelector('#templateReps').value.trim();if(!reps)return;ex.sets=+count.value;ex.setTypes=Array.from({length:ex.sets},(_,i)=>validSetType(types[i]));ex.reps=reps;ex.unit=dialog.querySelector('#templateUnit').value;dialog.close();render();};
  dialog.querySelector('[data-replaceexercise]').onclick=()=>openExercisePicker({replace:index});
  const move=dir=>{const j=index+dir;[draft.exercises[index],draft.exercises[j]]=[draft.exercises[j],draft.exercises[index]];dialog.close();render();};
  dialog.querySelector('[data-tup]').onclick=()=>move(-1);dialog.querySelector('[data-tdown]').onclick=()=>move(1);
