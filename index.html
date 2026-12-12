@@ -568,7 +568,7 @@ body:not(.workout-focus):has(.restbar.on) .app{padding-bottom:calc(170px + env(s
 </div></div>
 <script>
 "use strict";
-const APP_VERSION='5.0.0';
+const APP_VERSION='5.0.1';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 /* Kurze Vibration als Bestätigung (Android; anderswo stiller No-Op). */
 function buzz(p='tap'){if(state.settings.haptics===false)return;const patterns={tap:7,select:10,complete:[12,35,18],delete:14,undo:[7,25,7],success:[15,45,25],ready:6};try{if(navigator.vibrate)navigator.vibrate(typeof p==='string'?(patterns[p]||7):p);}catch(e){}}
@@ -1337,12 +1337,12 @@ function workoutHasChanges(){
 }
 function persistWorkout(){
  if(!state.log||state.saved)return;
- if(workoutHasChanges())save(K.draft,{dayId:state.trainDayId,log:state.log,note:state.note,date:todayKey(),startedAt:state.startedAt});
+ if(workoutHasChanges())save(K.draft,{dayId:state.trainDayId,templateStart:state.templateStart,log:state.log,note:state.note,date:todayKey(),startedAt:state.startedAt});
  else localStorage.removeItem(K.draft);
 }
 function restoreWorkout(){
  const d=load(K.draft,null);if(!d||!state.plan.some(x=>x.id===d.dayId)||!Array.isArray(d.log)||!d.log.every(e=>Array.isArray(e.sets)))return;
- state.trainDayId=d.dayId;state.log=d.log;state.note=typeof d.note==='string'?d.note:'';
+ state.trainDayId=d.dayId;state.templateStart=typeof d.templateStart==='string'?d.templateStart:undefined;state.log=d.log;state.note=typeof d.note==='string'?d.note:'';
  state.startedAt=Number.isFinite(d.startedAt)&&d.startedAt>0&&d.startedAt<=Date.now()?d.startedAt:null;
  state.workoutOpen=true;
 }
@@ -1421,7 +1421,7 @@ function trainingHome(nav){
 function startWorkout(id){
  const resume=id===state.trainDayId&&!state.saved&&workoutHasChanges();
  if(!switchDay(id))return false;
- if(!resume)state.log=buildLog(id);
+ if(!resume){state.log=buildLog(id);state.templateStart=templateShape(dayById(id).exercises);}
  state.tab='training';state.trainView='log';state.workoutMinimized=false;state.workoutOpen=true;
  ensureWorkoutStarted();render();
  if(resume)window.scrollTo(0,state.workoutScroll||0);
@@ -1665,6 +1665,45 @@ function confirmCancelWorkout(){
   dialog.querySelector('[data-confirmcancelworkout]').onclick=()=>{if(state.saved||state.log!==log){dialog.close();return;}dialog.close();stopRest();removingSets.clear();setUndo=null;suppressSetClickUntil=0;state.log=buildLog(state.trainDayId);state.note='';state.startedAt=null;state.saved=false;state.workoutOpen=false;state.workoutMinimized=false;state.workoutScroll=0;state.trainView='log';state.tab='training';localStorage.removeItem(K.draft);clearTimeout(toastTimer);document.getElementById('toast').textContent='';render();notifyUser('Training abgebrochen. Die Einheit wurde nicht gespeichert.');};
  });
 }
+function templateShape(exercises){
+ return JSON.stringify(exercises.map(e=>[e.name,e.unit,e.sets]));
+}
+function offerTemplateUpdate(day,log){
+ const exercises=log.map(({id,name,unit,reps,steps,sets})=>({id:id||uid(),name,unit,reps,steps:steps||[],sets:sets.length}));
+ const shape=templateShape(exercises),current=templateShape(day.exercises);
+ if(!exercises.length||shape===current||shape===state.templateStart)return;
+ const changes=[];
+ const describe=e=>e.name+' · '+e.sets+(e.sets===1?' Satz':' Sätze');
+ for(let i=0;i<Math.max(day.exercises.length,exercises.length);i++){
+  const old=day.exercises[i],next=exercises[i];
+  if(!old)changes.push('+ '+describe(next));
+  else if(!next)changes.push('Entfernen · '+describe(old));
+  else if(old.name!==next.name||old.unit!==next.unit)changes.push(describe(old)+' → '+describe(next));
+  else{
+   // Keep the template's rep targets and instructions when only the count changed.
+   exercises[i]={...old,sets:next.sets};
+   if(old.sets!==next.sets)changes.push(old.name+' · '+old.sets+' → '+next.sets+(next.sets===1?' Satz':' Sätze'));
+  }
+ }
+ const conflict=state.templateStart&&current!==state.templateStart;
+ trainingSheet('Vorlage aktualisieren?',`<p class="setting-help">Training gespeichert. Diese Änderungen würden für „${esc(day.label)}“ ab dem nächsten Training gelten.</p>
+ ${conflict?'<p>Du hast die Vorlage während des Trainings bearbeitet. Prüfe, welche Änderungen ersetzt werden.</p>':''}
+ <ul class="workout-preview-list">${changes.map(change=>`<li>${esc(change)}</li>`).join('')}</ul>
+ <p class="setting-help">Alle Sätze zählen, auch offene. Gewichte, Wiederholungen und Notizen bleiben im Verlauf.</p>
+ <p class="food-log-error" role="status"></p>
+ <div class="stack"><button class="btn" data-apply-template>Vorlage aktualisieren</button>
+ <button class="btn btn-ghost" data-keep-template>Nur dieses Training</button></div>`,dialog=>{
+  dialog.querySelector('[data-keep-template]').onclick=()=>dialog.close();
+  dialog.querySelector('[data-apply-template]').onclick=()=>{
+   const plan=state.plan.map(d=>d.id===day.id?{...d,exercises}:d);
+   if(!save(K.plan,plan)){
+    dialog.querySelector('[role=status]').textContent='Vorlage nicht gespeichert. Bitte prüfe den Speicherplatz.';
+    return;
+   }
+   state.plan=plan;dialog.close();notifyUser('Vorlage „'+day.label+'“ aktualisiert.');
+  };
+ });
+}
 function finish(){
  flushSetRemovals();
  if(state.saved||counts().done===0)return;
@@ -1679,6 +1718,8 @@ function finish(){
  checkPRs();
  const order=state.plan.map(x=>x.id),i=order.indexOf(state.trainDayId);state.nextDayId=order[(i+1)%order.length];save(K.nextDay,state.nextDayId);
  state.note="";state.startedAt=null;state.saved=true;state.workoutOpen=false;state.workoutMinimized=false;localStorage.removeItem(K.draft);stopRest();clearTimeout(toastTimer);document.getElementById('toast').textContent='';buzz('success');render();
+ offerTemplateUpdate(d,state.log);
+ state.templateStart=undefined;
 }
 function switchDay(id){
  if(id===state.trainDayId&&!state.saved)return true;
