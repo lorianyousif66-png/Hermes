@@ -568,7 +568,7 @@ body:not(.workout-focus):has(.restbar.on) .app{padding-bottom:calc(170px + env(s
 </div></div>
 <script>
 "use strict";
-const APP_VERSION='5.0.2';
+const APP_VERSION='5.0.3';
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 /* Kurze Vibration als Bestätigung (Android; anderswo stiller No-Op). */
 function buzz(p='tap'){if(state.settings.haptics===false)return;const patterns={tap:7,select:10,complete:[12,35,18],delete:14,undo:[7,25,7],success:[15,45,25],ready:6};try{if(navigator.vibrate)navigator.vibrate(typeof p==='string'?(patterns[p]||7):p);}catch(e){}}
@@ -986,7 +986,7 @@ if(!state.plan.length)state.plan=defaultPlan();
 if(!state.plan.find(d=>d.id===state.nextDayId))state.nextDayId=state.plan[0].id;
 state.trainDayId=state.nextDayId;
 function dayById(id){return state.plan.find(d=>d.id===id)||state.plan[0];}
-function lastExerciseNote(name){for(let i=state.history.length-1;i>=0;i--){const ex=state.history[i].exercises?.find(e=>e.name===name);if(ex)return typeof ex.note==='string'?ex.note:'';}return '';}
+function lastExerciseNote(name){for(let i=state.history.length-1;i>=0;i--){if(state.history[i].templateValuesManaged)continue;const ex=state.history[i].exercises?.find(e=>e.name===name);if(ex)return typeof ex.note==='string'?ex.note:'';}return '';}
 function validSetType(type){return SET_TYPES.some(([key])=>key===type)?type:'normal';}
 function typeLabel(type){return SET_TYPES.find(([key])=>key===type)?.[1]||'N';}
 // Older templates inherited types from history. Keep that baseline until the user
@@ -1003,14 +1003,21 @@ function typeSummary(exercise){
  const types=templateTypes(exercise);
  return types.some(t=>t!=='normal')?' · '+types.map(typeLabel).join(' / '):'';
 }
+function exerciseNote(ex){return typeof ex.note==='string'?ex.note:lastExerciseNote(ex.name);}
+function setValues(set,unit){
+ const value=v=>v!=null&&v!==''&&Number.isFinite(Number(v))?String(Number(v)):'';
+ return {weight:unit==='kg'?value(set?.weight):'',reps:value(set?.reps)};
+}
+function dayRest(day){return REST_PRESETS.includes(day?.rest)?day.rest:state.settings.rest;}
+function workoutRest(){return state.startedAt&&REST_PRESETS.includes(state.sessionRest)?state.sessionRest:dayRest(dayById(state.trainDayId));}
 function blankTrainingSet(exercise,index,previous=inheritedExercise(exercise)){
  const set=previous?.sets?.[index];
  const type=Array.isArray(exercise.setTypes)?validSetType(exercise.setTypes[index]):validSetType(set?.done?set.type:null);
- return {weight:'',reps:'',done:false,type};
+ return {...setValues(exercise.setValues?.[index],exercise.unit),done:false,type};
 }
 function buildLogExercise(exercise,setCount=Math.max(1,exercise.sets|0)){
  const previous=inheritedExercise(exercise);
- return {...exercise,steps:exercise.steps||[],note:lastExerciseNote(exercise.name),sets:Array.from({length:setCount},(_,index)=>blankTrainingSet(exercise,index,previous))};
+ return {...exercise,steps:exercise.steps||[],note:exerciseNote(exercise),sets:Array.from({length:setCount},(_,index)=>blankTrainingSet(exercise,index,previous))};
 }
 function buildLog(id){return dayById(id).exercises.map(exercise=>buildLogExercise(exercise));}
 state.log=buildLog(state.nextDayId);
@@ -1346,19 +1353,22 @@ function workoutHasChanges(){
  return !!(state.startedAt||state.note||state.log.length!==planned.exercises.length||state.log.some((exercise,i)=>{
   const original=planned.exercises[i];
   if(exercise.name!==original?.name||exercise.unit!==original?.unit||exercise.sets.length!==Math.max(1,original.sets|0))return true;
-  if((exercise.note||'')!==lastExerciseNote(exercise.name))return true;
+  if((exercise.note||'')!==exerciseNote(original))return true;
   const previous=inheritedExercise(exercise);
-  return exercise.sets.some((set,index)=>set.done||set.weight||set.reps||(set.type||'normal')!==blankTrainingSet(exercise,index,previous).type);
+  return exercise.sets.some((set,index)=>{
+   const base=blankTrainingSet(original,index,previous);
+   return set.done||set.weight!==base.weight||set.reps!==base.reps||(set.type||'normal')!==base.type;
+  });
  }));
 }
 function persistWorkout(){
  if(!state.log||state.saved)return;
- if(workoutHasChanges())save(K.draft,{dayId:state.trainDayId,templateStart:state.templateStart,log:state.log,note:state.note,date:todayKey(),startedAt:state.startedAt});
+ if(workoutHasChanges())save(K.draft,{dayId:state.trainDayId,templateStart:state.templateStart,sessionRest:state.sessionRest,log:state.log,note:state.note,date:todayKey(),startedAt:state.startedAt});
  else localStorage.removeItem(K.draft);
 }
 function restoreWorkout(){
  const d=load(K.draft,null);if(!d||!state.plan.some(x=>x.id===d.dayId)||!Array.isArray(d.log)||!d.log.every(e=>Array.isArray(e.sets)))return;
- state.trainDayId=d.dayId;state.templateStart=typeof d.templateStart==='string'?d.templateStart:undefined;state.log=d.log;state.note=typeof d.note==='string'?d.note:'';
+ state.trainDayId=d.dayId;state.sessionRest=d.sessionRest;state.templateStart=typeof d.templateStart==='string'?d.templateStart:undefined;state.log=d.log;state.note=typeof d.note==='string'?d.note:'';
  state.startedAt=Number.isFinite(d.startedAt)&&d.startedAt>0&&d.startedAt<=Date.now()?d.startedAt:null;
  state.workoutOpen=true;
 }
@@ -1432,12 +1442,12 @@ function trainingHome(nav){
   <span class="routine-copy"><b>${esc(d.label)}</b><small>${d.exercises.length} Übungen · ${d.exercises.reduce((n,e)=>n+e.sets,0)} Sätze</small><span>${d.exercises.map(e=>esc(e.name)).join(' · ')}</span></span>${symbol('right')}</button>`).join('');
  const last=state.history.at(-1);
  const recent=last?`<button class="recent-session" data-workoutsummary="${state.history.length-1}">${symbol('gewicht')}<span>Zuletzt · ${esc(last.dayLabel)}<small>${fmtFull(last.date)} · ${progressNumber(workoutVolume(last.exercises))} kg Volumen</small></span>${symbol('right')}</button>`:'';
- return `<div class="stack">${nav}<section class="card routine-feature"><div class="eyebrow">${ongoing?'Deine laufende Einheit':'Als Nächstes'}</div><h2>${esc(next.label)}</h2><p>${ongoing?`${counts().done} von ${counts().total} Sätzen erledigt`:`${next.exercises.length} Übungen · ${sets} Sätze · ${fmtElapsed(state.settings.rest)} Pause`}</p><button class="btn" data-begin="${next.id}"><span>${ongoing?'Training fortsetzen':'Training starten'}</span><span aria-hidden="true">→</span></button></section><section><div class="section-top"><h2 class="training-section-title">Deine Workouts</h2><button class="textbtn" data-trainview="plan">Bearbeiten ↗</button></div><div class="routine-grid workout-list">${cards}</div></section>${recent}</div>`;
+ return `<div class="stack">${nav}<section class="card routine-feature"><div class="eyebrow">${ongoing?'Deine laufende Einheit':'Als Nächstes'}</div><h2>${esc(next.label)}</h2><p>${ongoing?`${counts().done} von ${counts().total} Sätzen erledigt`:`${next.exercises.length} Übungen · ${sets} Sätze · ${fmtElapsed(dayRest(next))} Pause`}</p><button class="btn" data-begin="${next.id}"><span>${ongoing?'Training fortsetzen':'Training starten'}</span><span aria-hidden="true">→</span></button></section><section><div class="section-top"><h2 class="training-section-title">Deine Workouts</h2><button class="textbtn" data-trainview="plan">Bearbeiten ↗</button></div><div class="routine-grid workout-list">${cards}</div></section>${recent}</div>`;
 }
 function startWorkout(id){
  const resume=id===state.trainDayId&&!state.saved&&workoutHasChanges();
  if(!switchDay(id))return false;
- if(!resume){state.log=buildLog(id);state.templateStart=templateShape(dayById(id).exercises);}
+ if(!resume){state.log=buildLog(id);const day=dayById(id);state.note=typeof day.note==='string'?day.note:'';state.sessionRest=dayRest(day);state.templateStart=templateShape(day);}
  state.tab='training';state.trainView='log';state.workoutMinimized=false;state.workoutOpen=true;
  ensureWorkoutStarted();render();
  if(resume)window.scrollTo(0,state.workoutScroll||0);
@@ -1457,9 +1467,9 @@ function showWorkoutPreview(id){
  });
 }
 function showDefaultRest(){
- trainingSheet('Standardpause',`<p class="setting-help">Wähle die Dauer für die nächste Pause.</p>
+ trainingSheet('Standardpause',`<p class="setting-help">${workoutFocused()?'Gilt ab der nächsten Pause. Am Ende kannst du die Zeit in der Vorlage speichern.':'Standard für Vorlagen ohne eigene Pausenzeit.'}</p>
   <div class="rest-presets" role="group" aria-label="Pausendauer">
-   ${REST_PRESETS.map(seconds=>`<button class="chip${state.settings.rest===seconds?' chip--on':''}" type="button" data-rest-preset="${seconds}" aria-pressed="${state.settings.rest===seconds}">${fmtElapsed(seconds)}</button>`).join('')}
+   ${REST_PRESETS.map(seconds=>`<button class="chip${(workoutFocused()?workoutRest():state.settings.rest)===seconds?' chip--on':''}" type="button" data-rest-preset="${seconds}" aria-pressed="${(workoutFocused()?workoutRest():state.settings.rest)===seconds}">${fmtElapsed(seconds)}</button>`).join('')}
   </div>
   <p class="food-log-error" role="status" id="defaultRestError"></p>
   <div data-rest-alert-controls></div>
@@ -1468,6 +1478,7 @@ function showDefaultRest(){
   dialog.querySelectorAll('[data-rest-preset]').forEach(button=>button.onclick=()=>{
    const rest=Number(button.dataset.restPreset);
    if(!REST_PRESETS.includes(rest))return;
+   if(workoutFocused()){state.sessionRest=rest;dialog.close();render();return;}
    const settings={...state.settings,rest,restPreset:rest};
    if(!save(K.settings,settings)){dialog.querySelector('#defaultRestError').textContent='Die Pause konnte nicht gespeichert werden.';return;}
    state.settings=settings;dialog.close();render();
@@ -1484,7 +1495,7 @@ function trainingSheet(title,content,wireContent){
 function showSetTypes(ei,si){const set=state.log[ei].sets[si],hints={normal:'Dein regulärer Arbeitssatz',failure:'Bis zum Muskelversagen',warmup:'Vorbereitung · zählt nicht als Rekord',drop:'Weniger Gewicht, direkt weiter'};
  trainingSheet(`Satz ${si+1} · Satztyp`,SET_TYPES.map(([key,label,name])=>`<button class="sheet-action" data-choosetype="${key}" aria-pressed="${(set.type||'normal')===key}"><b>${label}</b><span>${name}<small>${hints[key]}</small></span></button>`).join(''),dialog=>{dialog.querySelectorAll('[data-choosetype]').forEach(b=>b.onclick=()=>{ensureWorkoutStarted();set.type=b.dataset.choosetype;dialog.close();render();main.querySelector(`[data-settype="${ei}-${si}"]`)?.focus({preventScroll:true});});});
 }
-function showExerciseActions(ei){const ex=state.log[ei];trainingSheet(ex.name,`<button class="sheet-action" data-replaceexercise><span>Übung ersetzen<small>Nur für diese Trainingseinheit</small></span>↔</button><button class="sheet-action" data-action="note"><span>Notiz & Geräteeinstellung<small>Zum Beispiel Sitzhöhe oder Griff</small></span>↗</button><button class="sheet-action" data-action="info"><span>Anleitung & Muskeln</span>↗</button><button class="sheet-action" data-exhistory="${esc(ex.name)}"><span>Übungsverlauf<small>Letzte Einheiten und Bestwerte</small></span>↗</button><button class="sheet-action" data-delset="${ei}" ${ex.sets.length<=1?'disabled':''}><span>Letzten Satz entfernen<small>Du kannst Sätze auch nach links wischen.</small></span>−</button>`,dialog=>{
+function showExerciseActions(ei){const ex=state.log[ei];trainingSheet(ex.name,`<button class="sheet-action" data-replaceexercise><span>Übung ersetzen<small>Am Ende optional in die Vorlage übernehmen</small></span>↔</button><button class="sheet-action" data-action="note"><span>Notiz & Geräteeinstellung<small>Zum Beispiel Sitzhöhe oder Griff</small></span>↗</button><button class="sheet-action" data-action="info"><span>Anleitung & Muskeln</span>↗</button><button class="sheet-action" data-exhistory="${esc(ex.name)}"><span>Übungsverlauf<small>Letzte Einheiten und Bestwerte</small></span>↗</button><button class="sheet-action" data-delset="${ei}" ${ex.sets.length<=1?'disabled':''}><span>Letzten Satz entfernen<small>Du kannst Sätze auch nach links wischen.</small></span>−</button>`,dialog=>{
  dialog.querySelector('[data-replaceexercise]').onclick=()=>openExercisePicker({session:ei});
  dialog.querySelector('[data-action="note"]').onclick=()=>{dialog.close();const note=main.querySelector(`[data-exnote="${ei}"]`);note.closest('details').open=true;note.focus();};
  dialog.querySelector('[data-action="info"]').onclick=()=>{dialog.close();openExInfo(ex.name);};
@@ -1509,7 +1520,7 @@ function viewTraining(){
  const exHtml=state.log.map((ex,ei)=>{
   const u=UNITS[ex.unit]||UNITS.kg,noW=ex.unit!=="kg";
   const rows=ex.sets.map((s,si)=>{const prev=previousSet(ex.name,si,ex.unit),prior=previousSetText(prev,ex.unit),short=prev?(ex.unit==='kg'?`${prev.weight||'—'}×${prev.reps||'—'}`:`${prev.reps||'—'}`)+(prev.type&&prev.type!=='normal'?` ${SET_TYPES.find(t=>t[0]===prev.type)?.[1]||''}`:''):'—',type=SET_TYPES.find(t=>t[0]===s.type)||SET_TYPES[0];return `<div class="set-swipe" data-set-swipe="${ei}-${si}"><button class="set-remove" data-removeset="${ei}-${si}" tabindex="-1" aria-hidden="true" aria-label="${esc(ex.name)}, Satz ${si+1} löschen" ${ex.sets.length<=1?'disabled':''}>Löschen</button><div class="setrow${s.done?' setrow--done':''}" data-row="${ei}-${si}"><span class="set-label"><button class="setnum setnum-button" data-setmenu="${ei}-${si}" aria-label="${esc(ex.name)}, Satz ${si+1}: Löschoption anzeigen" aria-expanded="false" ${ex.sets.length<=1?'disabled':''}>${si+1}</button><button class="set-type${type[0]==='normal'?' set-type--normal':''}" data-settype="${ei}-${si}" aria-label="Satztyp ${type[2]}, antippen zum Wechseln" title="${type[2]}">${type[1]}</button></span>${prev?`<button class="set-prev" data-repeat="${ei}-${si}" title="${esc(prior)} übernehmen" aria-label="${esc(ex.name)}, Satz ${si+1}, ${esc(prior)} in leere Felder übernehmen">${esc(short)}</button>`:'<span class="set-prev set-prev--empty">—</span>'}<input class="inp" type="number" inputmode="decimal" placeholder="${noW?'—':'0'}" value="${esc(s.weight)}" ${noW?'disabled':''} data-f="weight" data-ei="${ei}" data-si="${si}"><input class="inp" type="number" inputmode="numeric" placeholder="0" value="${esc(s.reps)}" data-f="reps" data-ei="${ei}" data-si="${si}"><button class="check${s.done?' check--on':''}" data-check="${ei}-${si}">✓</button></div></div>`;}).join("");
-  return `<section class="card exercise-card" id="exercise-${ei}"><div class="ex-head"><div class="exercise-heading"><div class="exercise-index">ÜBUNG ${String(ei+1).padStart(2,'0')}</div><button class="ex-name" data-exinfo="${esc(ex.name)}">${esc(ex.name)}</button><div class="ex-target">${ex.sets.length} Sätze · ${esc(ex.reps)} ${u.r} <span data-exprogress="${ei}">· ${ex.sets.filter(s=>s.done).length} erledigt</span></div></div><button class="quiet-icon" data-exactions="${ei}" aria-label="Optionen für ${esc(ex.name)}">···</button></div><details class="exercise-note"><summary data-notesummary="${ei}">${ex.note?'↳ '+esc(ex.note):'+ Notiz hinzufügen'}</summary><input class="ex-note" data-exnote="${ei}" aria-label="Einstellung oder Notiz für ${esc(ex.name)}" placeholder="Zum Beispiel: Sitz 5" maxlength="100" value="${esc(ex.note||'')}"></details><div class="sethead"><span>Satz</span><span>Vorher</span><span>${u.w}</span><span>${u.r}</span><span aria-label="Erledigt">✓</span></div>${rows}<div class="exercise-actions"><button class="setbtn" data-addset="${ei}">+ Satz hinzufügen</button><button class="restbtn" data-exercise-rest="${ei}" aria-label="Pause für ${esc(ex.name)} einstellen und starten">◷ ${fmtElapsed(state.settings.rest)} Pause</button></div></section>`;
+  return `<section class="card exercise-card" id="exercise-${ei}"><div class="ex-head"><div class="exercise-heading"><div class="exercise-index">ÜBUNG ${String(ei+1).padStart(2,'0')}</div><button class="ex-name" data-exinfo="${esc(ex.name)}">${esc(ex.name)}</button><div class="ex-target">${ex.sets.length} Sätze · ${esc(ex.reps)} ${u.r} <span data-exprogress="${ei}">· ${ex.sets.filter(s=>s.done).length} erledigt</span></div></div><button class="quiet-icon" data-exactions="${ei}" aria-label="Optionen für ${esc(ex.name)}">···</button></div><details class="exercise-note"><summary data-notesummary="${ei}">${ex.note?'↳ '+esc(ex.note):'+ Notiz hinzufügen'}</summary><input class="ex-note" data-exnote="${ei}" aria-label="Einstellung oder Notiz für ${esc(ex.name)}" placeholder="Zum Beispiel: Sitz 5" maxlength="100" value="${esc(ex.note||'')}"></details><div class="sethead"><span>Satz</span><span>Vorher</span><span>${u.w}</span><span>${u.r}</span><span aria-label="Erledigt">✓</span></div>${rows}<div class="exercise-actions"><button class="setbtn" data-addset="${ei}">+ Satz hinzufügen</button><button class="restbtn" data-exercise-rest="${ei}" aria-label="Pause für ${esc(ex.name)} einstellen und starten">◷ ${fmtElapsed(workoutRest())} Pause</button></div></section>`;
  }).join("");
  const {done,total}=counts();
  return `<div class="stack">
@@ -1681,48 +1692,78 @@ function confirmCancelWorkout(){
   dialog.querySelector('[data-confirmcancelworkout]').onclick=()=>{if(state.saved||state.log!==log){dialog.close();return;}dialog.close();stopRest();removingSets.clear();setUndo=null;suppressSetClickUntil=0;state.log=buildLog(state.trainDayId);state.note='';state.startedAt=null;state.saved=false;state.workoutOpen=false;state.workoutMinimized=false;state.workoutScroll=0;state.trainView='log';state.tab='training';localStorage.removeItem(K.draft);clearTimeout(toastTimer);document.getElementById('toast').textContent='';render();notifyUser('Training abgebrochen. Die Einheit wurde nicht gespeichert.');};
  });
 }
-function templateShape(exercises){
- return JSON.stringify(exercises.map(e=>[e.name,e.unit,e.sets,templateTypes(e)]));
+function templateShape(day){
+ return JSON.stringify([day.note||'',dayRest(day),day.exercises.map(e=>[e.name,e.unit,e.sets,templateTypes(e),exerciseNote(e),Array.from({length:e.sets},(_,i)=>setValues(e.setValues?.[i],e.unit))])]);
 }
-function offerTemplateUpdate(day,log){
- const exercises=log.map(({id,name,unit,reps,steps,sets})=>({id:id||uid(),name,unit,reps,steps:steps||[],sets:sets.length,setTypes:sets.map(s=>validSetType(s.type))}));
- const shape=templateShape(exercises),current=templateShape(day.exercises);
- if(!exercises.length||shape===current||shape===state.templateStart)return;
- const changes=[];
- const describe=e=>e.name+' · '+e.sets+(e.sets===1?' Satz':' Sätze')+typeSummary(e);
- for(let i=0;i<Math.max(day.exercises.length,exercises.length);i++){
-  const old=day.exercises[i],next=exercises[i];
-  if(!old)changes.push('+ '+describe(next));
-  else if(!next)changes.push('Entfernen · '+describe(old));
-  else if(old.name!==next.name||old.unit!==next.unit)changes.push(describe(old)+' → '+describe(next));
-  else{
-   // Keep the template's rep targets and instructions when only the count changed.
-   exercises[i]={...old,sets:next.sets,setTypes:next.setTypes};
-   const before=templateTypes(old);
-   next.setTypes.forEach((type,index)=>{
-    const prior=before[index];
-    if(type===prior||(!prior&&type==='normal'))return;
-    const label=SET_TYPES.find(([key])=>key===type)[2];
-    changes.push(old.name+' · Satz '+(index+1)+' · '+(prior?typeLabel(prior)+' → ':'')+typeLabel(type)+' ('+label+')');
-   });
-   if(old.sets!==next.sets)changes.push(old.name+' · '+old.sets+' → '+next.sets+(next.sets===1?' Satz':' Sätze'));
-  }
- }
- const conflict=state.templateStart&&current!==state.templateStart;
- trainingSheet('Vorlage aktualisieren?',`<p class="setting-help">Training gespeichert. Diese Änderungen würden für „${esc(day.label)}“ ab dem nächsten Training gelten.</p>
- ${conflict?'<p>Du hast die Vorlage während des Trainings bearbeitet. Prüfe, welche Änderungen ersetzt werden.</p>':''}
- <ul class="workout-preview-list">${changes.map(change=>`<li>${esc(change)}</li>`).join('')}</ul>
- <p class="setting-help">Alle Sätze zählen, auch offene. Gewichte, Wiederholungen und Notizen bleiben im Verlauf.</p>
+function offerTemplateUpdate(day,log,note,rest){
+ const options=[];
+ const add=(title,lines,apply,parent=-1)=>{
+  options.push({title,lines,apply,parent});return options.length-1;
+ };
+ const describe=e=>e.name+' · '+e.sets+(e.sets===1?' Satz':' Sätze');
+ const display=(v,unit)=>[v.weight&&v.weight.replace('.',',')+' kg',v.reps&&v.reps+' '+(UNITS[unit]?.r||'Wdh.')].filter(Boolean).join(' × ')||'leer';
+ log.forEach((ex,i)=>{
+  const old=day.exercises[i],same=old&&old.name===ex.name&&old.unit===ex.unit;
+  const types=templateTypes(ex),before=same?templateTypes(old):[],count=ex.sets.length;
+  const next=same?{...old}:{id:ex.id||uid(),name:ex.name,unit:ex.unit,reps:ex.reps,steps:ex.steps||[],note:''};
+  next.sets=count;next.setTypes=types;
+  next.setValues=Array.from({length:count},(_,j)=>setValues(same?old.setValues?.[j]:null,ex.unit));
+  const lines=[];
+  if(!same)lines.push((old?describe(old)+' → ':'+ ')+describe(next));
+  else if(old.sets!==count)lines.push(old.sets+' → '+count+(count===1?' Satz':' Sätze'));
+  next.setTypes=types.map((_,j)=>before[j]||'normal');
+  const structure=lines.length?add(ex.name,lines,d=>{d.exercises[i]={...next,setValues:[...next.setValues]};}):-1;
+  types.forEach((type,j)=>{
+   const prior=next.setTypes[j];
+   if(type===prior)return;
+   const label=SET_TYPES.find(([key])=>key===type)[2];
+   add(ex.name+' · Satz '+(j+1),[typeLabel(prior)+' → '+typeLabel(type)+' ('+label+')'],d=>{
+    const target=d.exercises[i];
+    target.setTypes=templateTypes(target);target.setTypes[j]=type;
+   },same&&j<old.sets?-1:structure);
+  });
+  const priorNote=same?exerciseNote(old):'';
+  if((ex.note||'')!==priorNote)add(ex.name+' · Notiz',[ex.note||'Notiz entfernen'],d=>{d.exercises[i].note=ex.note||'';},same?-1:structure);
+  ex.sets.forEach((set,j)=>{
+   const values=setValues(set,ex.unit),prior=next.setValues[j];
+   if(values.weight===prior.weight&&values.reps===prior.reps)return;
+   add(ex.name+' · Satz '+(j+1),[display(prior,ex.unit)+' → '+display(values,ex.unit)],d=>{
+    const target=d.exercises[i];
+    target.setValues=Array.from({length:target.sets},(_,k)=>k===j?values:setValues(target.setValues?.[k],target.unit));
+   },same&&j<old.sets?-1:structure);
+  });
+ });
+ if(day.exercises.length>log.length)add('Übungen entfernen',day.exercises.slice(log.length).map(describe),d=>{d.exercises.length=log.length;});
+ if(note!==(day.note||''))add('Trainingsnotiz',[note||'Notiz entfernen'],d=>{d.note=note;});
+ if(REST_PRESETS.includes(rest)&&rest!==dayRest(day))add('Pause',[fmtElapsed(dayRest(day))+' → '+fmtElapsed(rest)],d=>{d.rest=rest;});
+ if(!options.length)return;
+ const conflict=state.templateStart&&state.templateStart!==templateShape(day);
+ trainingSheet('Vorlage aktualisieren?',`<p class="setting-help">Training gespeichert. Was möchtest du für „${esc(day.label)}“ übernehmen?</p>
+ ${conflict?'<p>Die Vorlage wurde zwischenzeitlich geändert. Prüfe die Auswahl.</p>':''}
+ <button class="textbtn" data-toggle-updates></button>
+ <div style="max-height:40dvh;overflow:auto;overscroll-behavior:contain">${options.map(({title,lines},i)=>`<label class="sheet-action" style="cursor:pointer;overflow-wrap:anywhere"><input type="checkbox" checked data-update="${i}" style="width:20px;height:20px;flex:none;accent-color:var(--text)"><span>${esc(title)}${lines.map(line=>`<small style="display:block">${esc(line)}</small>`).join('')}</span></label>`).join('')}</div>
  <p class="food-log-error" role="status"></p>
  <div class="stack"><button class="btn" data-apply-template>Vorlage aktualisieren</button>
  <button class="btn btn-ghost" data-keep-template>Nur dieses Training</button></div>`,dialog=>{
+  const boxes=[...dialog.querySelectorAll('[data-update]')],toggle=dialog.querySelector('[data-toggle-updates]'),apply=dialog.querySelector('[data-apply-template]');
+  const refresh=()=>{
+   toggle.textContent=boxes.every(b=>b.checked)?'Alle abwählen':'Alle auswählen';
+   apply.disabled=!boxes.some(b=>b.checked);
+  };
+  boxes.forEach((box,i)=>box.onchange=()=>{
+   if(box.checked&&options[i].parent>=0)boxes[options[i].parent].checked=true;
+   if(!box.checked)options.forEach((o,j)=>{if(o.parent===i)boxes[j].checked=false;});
+   refresh();
+  });
+  toggle.onclick=()=>{const checked=!boxes.every(b=>b.checked);boxes.forEach(b=>b.checked=checked);refresh();};
+  refresh();
   dialog.querySelector('[data-keep-template]').onclick=()=>dialog.close();
-  dialog.querySelector('[data-apply-template]').onclick=()=>{
-   const plan=state.plan.map(d=>d.id===day.id?{...d,exercises}:d);
-   if(!save(K.plan,plan)){
-    dialog.querySelector('[role=status]').textContent='Vorlage nicht gespeichert. Bitte prüfe den Speicherplatz.';
-    return;
-   }
+  apply.onclick=()=>{
+   const updated={...day,exercises:day.exercises.map(ex=>({...ex}))};
+   options.forEach((o,i)=>{if(boxes[i].checked)o.apply(updated);});
+   updated.exercises=updated.exercises.filter(Boolean);
+   const plan=state.plan.map(d=>d.id===day.id?updated:d);
+   if(!save(K.plan,plan)){dialog.querySelector('[role=status]').textContent='Vorlage nicht gespeichert. Bitte prüfe den Speicherplatz.';return;}
    state.plan=plan;dialog.close();notifyUser('Vorlage „'+day.label+'“ aktualisiert.');
   };
  });
@@ -1732,7 +1773,7 @@ function finish(){
  if(state.saved||counts().done===0)return;
  const date=new Date().toISOString(),d=dayById(state.trainDayId);
  const startedAt=state.startedAt||Date.now();
- const history=[...state.history,{date,templateTypesManaged:true,startedAt:new Date(startedAt).toISOString(),durationSec:Math.max(0,Math.floor((Date.now()-startedAt)/1000)),dayLabel:d.label,note:state.note,exercises:state.log}];
+ const history=[...state.history,{date,templateValuesManaged:true,templateTypesManaged:true,startedAt:new Date(startedAt).toISOString(),durationSec:Math.max(0,Math.floor((Date.now()-startedAt)/1000)),dayLabel:d.label,note:state.note,exercises:state.log}];
  if(!save(K.history,history))return;
  state.history=history;
  const nb={...state.lastBest};
@@ -1741,7 +1782,7 @@ function finish(){
  checkPRs();
  const order=state.plan.map(x=>x.id),i=order.indexOf(state.trainDayId);state.nextDayId=order[(i+1)%order.length];save(K.nextDay,state.nextDayId);
  state.note="";state.startedAt=null;state.saved=true;state.workoutOpen=false;state.workoutMinimized=false;localStorage.removeItem(K.draft);stopRest();clearTimeout(toastTimer);document.getElementById('toast').textContent='';buzz('success');render();
- offerTemplateUpdate(d,state.log);
+ offerTemplateUpdate(d,state.log,history.at(-1).note,state.sessionRest);state.sessionRest=undefined;
  state.templateStart=undefined;
 }
 function switchDay(id){
@@ -1814,7 +1855,7 @@ async function showRestComplete(){
  ringRestBell();
 }
 function startRest(){
- stopRest();const r=state.rest;r.base=Math.max(0,Math.round(state.settings.rest||0));r.left=r.base;if(!r.left)return;
+ stopRest();const r=state.rest;r.base=Math.max(0,Math.round(workoutRest()||0));r.left=r.base;if(!r.left)return;
  prepareRestBell();
  r.until=Date.now()+r.left*1000;r.active=true;r.paused=false;drawRest();r.timer=setInterval(tickRest,500);
 }
@@ -9677,7 +9718,7 @@ function showTemplateExercise(index){const draft=state.templateDraft,ex=draft?.e
  };
  count.oninput=drawTypes;drawTypes();
  list.onchange=e=>{types[+e.target.dataset.templateType]=e.target.value;};
- dialog.querySelector('#templateExForm').onsubmit=e=>{e.preventDefault();const reps=dialog.querySelector('#templateReps').value.trim();if(!reps)return;ex.sets=+count.value;ex.setTypes=Array.from({length:ex.sets},(_,i)=>validSetType(types[i]));ex.reps=reps;ex.unit=dialog.querySelector('#templateUnit').value;dialog.close();render();};
+ dialog.querySelector('#templateExForm').onsubmit=e=>{e.preventDefault();const reps=dialog.querySelector('#templateReps').value.trim();if(!reps)return;ex.sets=+count.value;if(Array.isArray(ex.setValues))ex.setValues=ex.unit===dialog.querySelector('#templateUnit').value?ex.setValues.slice(0,ex.sets):[];ex.setTypes=Array.from({length:ex.sets},(_,i)=>validSetType(types[i]));ex.reps=reps;ex.unit=dialog.querySelector('#templateUnit').value;dialog.close();render();};
  dialog.querySelector('[data-replaceexercise]').onclick=()=>openExercisePicker({replace:index});
  const move=dir=>{const j=index+dir;[draft.exercises[index],draft.exercises[j]]=[draft.exercises[j],draft.exercises[index]];dialog.close();render();};
  dialog.querySelector('[data-tup]').onclick=()=>move(-1);dialog.querySelector('[data-tdown]').onclick=()=>move(1);
@@ -9797,7 +9838,7 @@ function wire(){
  });
  main.querySelectorAll('[data-exnote]').forEach(inp=>inp.oninput=()=>{ensureWorkoutStarted();state.log[+inp.dataset.exnote].note=inp.value;main.querySelector(`[data-notesummary="${inp.dataset.exnote}"]`).textContent=inp.value?'↳ '+inp.value:'+ Notiz hinzufügen';});
  main.querySelectorAll('[data-settype]').forEach(btn=>btn.onclick=()=>{const [ei,si]=btn.dataset.settype.split('-').map(Number);showSetTypes(ei,si);});
- main.querySelectorAll("[data-check]").forEach(btn=>btn.onclick=()=>{const [ei,si]=btn.dataset.check.split("-").map(Number);ensureWorkoutStarted();const s=state.log[ei].sets[si];s.done=!s.done;if(s.done)buzz(10);btn.classList.toggle("check--on",s.done);btn.setAttribute('aria-pressed',String(s.done));const r=main.querySelector(`[data-row="${ei}-${si}"]`);if(r)r.classList.toggle("setrow--done",s.done);updateProgress();if(s.done&&state.settings.rest>0)startRest();});
+ main.querySelectorAll("[data-check]").forEach(btn=>btn.onclick=()=>{const [ei,si]=btn.dataset.check.split("-").map(Number);ensureWorkoutStarted();const s=state.log[ei].sets[si];s.done=!s.done;if(s.done)buzz(10);btn.classList.toggle("check--on",s.done);btn.setAttribute('aria-pressed',String(s.done));const r=main.querySelector(`[data-row="${ei}-${si}"]`);if(r)r.classList.toggle("setrow--done",s.done);updateProgress();if(s.done&&workoutRest()>0)startRest();});
  main.querySelectorAll('[data-exercise-rest]').forEach(button=>button.onclick=()=>{
   ensureWorkoutStarted();startRest();
  });
